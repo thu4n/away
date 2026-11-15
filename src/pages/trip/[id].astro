@@ -1424,19 +1424,11 @@ const displayTotalVnd = displayExpenses.reduce((acc: number, e: any) => {
         </div>
       ) : (
         <div class="space-y-6">
-          <!-- Overview Cards -->
-          <div class="grid grid-cols-2 gap-2.5 sm:gap-3">
-            <div class="p-3 sm:p-3.5 rounded-2xl bg-pale-sapphire dark:bg-nightfall/60 border border-sky-mist/30 dark:border-sapphire/30 min-w-0">
-              <span class="text-[10px] sm:text-[11px] font-medium text-gray-500 dark:text-gray-400">Total Expenses</span>
-              <div class="text-sm sm:text-base md:text-lg font-extrabold text-nightfall dark:text-whisper mt-0.5 tabular-nums truncate" title={formatCurrency(settlementSummary.totalAmount, baseCurrency)}>
-                {formatCurrency(settlementSummary.totalAmount, baseCurrency)}
-              </div>
-            </div>
-            <div class="p-3 sm:p-3.5 rounded-2xl bg-pale-sapphire dark:bg-nightfall/60 border border-sky-mist/30 dark:border-sapphire/30 min-w-0">
-              <span class="text-[10px] sm:text-[11px] font-medium text-gray-500 dark:text-gray-400">Share / Person</span>
-              <div class="text-sm sm:text-base md:text-lg font-extrabold text-nightfall dark:text-whisper mt-0.5 tabular-nums truncate" title={formatCurrency(settlementSummary.averagePerPerson, baseCurrency)}>
-                {formatCurrency(settlementSummary.averagePerPerson, baseCurrency)}
-              </div>
+          <!-- Overview Card -->
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-pale-sapphire dark:bg-nightfall/60 border border-sky-mist/30 dark:border-sapphire/30 min-w-0">
+            <span class="text-[10px] sm:text-[11px] font-medium text-gray-500 dark:text-gray-400">Total Expenses</span>
+            <div class="text-sm sm:text-base md:text-lg font-extrabold text-nightfall dark:text-whisper mt-0.5 tabular-nums truncate" title={formatCurrency(settlementSummary.totalAmount, baseCurrency)}>
+              {formatCurrency(settlementSummary.totalAmount, baseCurrency)}
             </div>
           </div>
 

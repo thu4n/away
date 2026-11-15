@@ -185,7 +185,6 @@ export function formatSettlementText(
   const lines: string[] = [];
   lines.push(`💰 Bill Settlement Summary: ${tripName}`);
   lines.push(`Total Expenses: ${formatCurrency(summary.totalAmount, baseCurrency)}`);
-  lines.push(`Per Person Average: ${formatCurrency(summary.averagePerPerson, baseCurrency)}`);
   lines.push('');
   lines.push('📊 Balances:');
   for (const b of summary.balances) {
