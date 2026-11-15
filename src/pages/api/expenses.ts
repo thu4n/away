@@ -30,10 +30,23 @@ export const POST: APIRoute = async ({ request }) => {
   let image_key = data.get('image_key') as string | null;
 
   const paid_by = (data.get('paid_by') as string)?.trim() || null;
+  const splitMode = (data.get('split_mode') as string)?.trim() || 'equal';
   const splitSelectorActive = data.get('split_selector_active') === '1';
   const splitAmongAll = data.getAll('split_among').map((s) => String(s).trim()).filter(Boolean);
   let split_among: string | null = null;
-  if (splitAmongAll.length > 0) {
+  if (splitMode === 'custom') {
+    const customNames = data.getAll('split_custom_name').map((s) => String(s).trim());
+    const customAmounts = data.getAll('split_custom_amount').map((s) => parseFloat(String(s)));
+    const customMap: Record<string, number> = {};
+    for (let i = 0; i < customNames.length; i++) {
+      const name = customNames[i];
+      const amt = customAmounts[i];
+      if (name && !isNaN(amt) && amt > 0) {
+        customMap[name] = amt;
+      }
+    }
+    split_among = Object.keys(customMap).length > 0 ? JSON.stringify(customMap) : '[]';
+  } else if (splitAmongAll.length > 0) {
     split_among = JSON.stringify(splitAmongAll);
   } else if (splitSelectorActive) {
     // Explicitly selected no one / paid for team

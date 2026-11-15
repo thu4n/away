@@ -123,6 +123,15 @@ export const GET: APIRoute = async ({ request, url }) => {
             } else {
               splitDesc = parsed.join('; ');
             }
+          } else if (parsed && typeof parsed === 'object') {
+            const entries = Object.entries(parsed).filter(([, v]) => Number(v) > 0);
+            if (entries.length === 0) {
+              splitDesc = 'No one (Paid for team / Not split)';
+            } else {
+              splitDesc = entries
+                .map(([name, amt]) => `${name}: ${formatCurrency(Number(amt), expCurrency)}`)
+                .join('; ');
+            }
           }
         } catch (e) {}
       }

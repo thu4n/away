@@ -55,8 +55,9 @@ export function calculateSettlement(
 
     balancesMap[payer].paid += cost;
 
-    // Parse split_among
+    // Parse split_among (supports JSON array for equal split, or JSON object { member: amount } for custom split)
     let beneficiaries: string[] = [];
+    let customSplits: [string, number][] | null = null;
     let isSplitConfigured = false;
     if (exp.split_among !== null && exp.split_among !== undefined && exp.split_among !== '') {
       isSplitConfigured = true;
@@ -64,6 +65,10 @@ export function calculateSettlement(
         const parsed = JSON.parse(exp.split_among);
         if (Array.isArray(parsed)) {
           beneficiaries = parsed.map((s: any) => String(s).trim()).filter((m: string) => m in balancesMap);
+        } else if (parsed && typeof parsed === 'object') {
+          customSplits = Object.entries(parsed)
+            .map(([k, v]) => [String(k).trim(), Number(v)] as [string, number])
+            .filter(([m, amt]) => m in balancesMap && !isNaN(amt) && amt > 0);
         }
       } catch {
         const parts = String(exp.split_among)
@@ -83,7 +88,16 @@ export function calculateSettlement(
       beneficiaries = [...memberNames];
     }
 
-    if (beneficiaries.length === 0) {
+    if (customSplits !== null) {
+      const totalCustom = customSplits.reduce((acc, [, amt]) => acc + amt, 0);
+      if (totalCustom <= 0) {
+        balancesMap[payer].share += cost;
+      } else {
+        for (const [member, amt] of customSplits) {
+          balancesMap[member].share += cost * (amt / totalCustom);
+        }
+      }
+    } else if (beneficiaries.length === 0) {
       // Expense is not split with anyone (e.g. payer treated the team / paid for team).
       // Payer absorbs 100% of their own expense, so net debt impact across members is 0.
       balancesMap[payer].share += cost;
