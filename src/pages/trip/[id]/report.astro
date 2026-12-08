@@ -1,0 +1,915 @@
+---
+import { env } from 'cloudflare:workers';
+import { formatCurrency } from '../../../utils/currency';
+import { calculateSettlement } from '../../../utils/settlement';
+
+const { id } = Astro.params;
+const db = (env as any).DB;
+
+if (!db || !id) {
+  return Astro.redirect('/404');
+}
+
+const trip = await db.prepare('SELECT * FROM trips WHERE id = ?').bind(id).first();
+if (!trip) {
+  return Astro.redirect('/404');
+}
+
+const baseCurrency = (trip.base_currency || 'VND').toUpperCase();
+
+const { results: members } = await db
+  .prepare('SELECT * FROM trip_members WHERE trip_id = ? ORDER BY id ASC')
+  .bind(id)
+  .all();
+const memberNames = (members || []).map((m: any) => m.name);
+
+const { results: timelineItems } = await db
+  .prepare('SELECT * FROM timeline_items WHERE trip_id = ? ORDER BY day_number ASC, time_mark ASC')
+  .bind(id)
+  .all();
+
+const { results: expenses } = await db
+  .prepare(
+    `SELECT e.*, t.title AS timeline_item_title
+     FROM expenses e
+     LEFT JOIN timeline_items t ON e.timeline_item_id = t.id
+     WHERE e.trip_id = ?
+     ORDER BY e.expense_date ASC, e.id ASC`
+  )
+  .bind(id)
+  .all();
+
+const { results: resources } = await db
+  .prepare('SELECT * FROM trip_resources WHERE trip_id = ? ORDER BY created_at ASC, id ASC')
+  .bind(id)
+  .all();
+
+const settlementSummary = calculateSettlement(memberNames, expenses || [], baseCurrency);
+
+const parseIsoDate = (dateStr: string) => {
+  const parts = String(dateStr || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return null;
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+};
+
+const formatDisplayDate = (dateStr: string) => {
+  const d = parseIsoDate(dateStr);
+  if (!d) return dateStr || '';
+  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+};
+
+const formatDateForDay = (dayNum: number) => {
+  const start = parseIsoDate(trip.start_date);
+  if (!start) return '';
+  const d = new Date(start);
+  d.setDate(start.getDate() + (dayNum - 1));
+  return d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+};
+
+const startDateObj = parseIsoDate(trip.start_date);
+const endDateObj = parseIsoDate(trip.end_date);
+const totalDays =
+  startDateObj && endDateObj
+    ? Math.max(1, Math.round(Math.abs(endDateObj.getTime() - startDateObj.getTime()) / (1000 * 60 * 60 * 24)) + 1)
+    : null;
+
+const totalExpensesSum = (expenses || []).reduce(
+  (acc: number, curr: any) => acc + (curr.base_amount ?? curr.amount ?? 0),
+  0
+);
+
+const targetBudget =
+  trip.target_budget != null && trip.target_budget !== '' ? Number(trip.target_budget) : null;
+const hasBudget = targetBudget !== null && !isNaN(targetBudget) && targetBudget > 0;
+const budgetPercent = hasBudget ? Math.round((totalExpensesSum / targetBudget!) * 100) : null;
+
+// Group timeline items by day
+const timelineByDay = new Map<number, any[]>();
+for (const item of timelineItems || []) {
+  const day = Number(item.day_number) || 1;
+  if (!timelineByDay.has(day)) timelineByDay.set(day, []);
+  timelineByDay.get(day)!.push(item);
+}
+const sortedDays = Array.from(timelineByDay.keys()).sort((a, b) => a - b);
+
+const formatSplitDesc = (exp: any) => {
+  const expCurrency = (exp.currency || baseCurrency).toUpperCase();
+  if (!exp.split_among) return 'All participants';
+  try {
+    const parsed = JSON.parse(exp.split_among);
+    if (Array.isArray(parsed)) {
+      return parsed.length === 0 ? 'Paid for team (not split)' : parsed.join(', ');
+    }
+    if (parsed && typeof parsed === 'object') {
+      const entries = Object.entries(parsed).filter(([, v]) => Number(v) > 0);
+      if (entries.length === 0) return 'Paid for team (not split)';
+      return entries.map(([name, amt]) => `${name} (${formatCurrency(Number(amt), expCurrency)})`).join(', ');
+    }
+  } catch {
+    return String(exp.split_among);
+  }
+  return 'All participants';
+};
+
+const generatedAt = new Date().toLocaleDateString('en-GB', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+});
+const autoPrint = Astro.url.searchParams.get('print') === '1';
+const includePhotos = Astro.url.searchParams.get('photos') !== '0';
+const includeExpenses = Astro.url.searchParams.get('expenses') !== '0';
+const expensesWithReceipts = (expenses || []).filter((exp: any) => Boolean(exp.image_key));
+const csvExportUrl = `/api/export?id=${trip.id}&photos=${includePhotos ? '1' : '0'}&expenses=${includeExpenses ? '1' : '0'}`;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{trip.name} — Trip Report</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --whisper: #ebf4fa;
+        --pale-sapphire: #f5f9fd;
+        --sky-mist: #7ec8e3;
+        --sapphire: #1d5fa8;
+        --nightfall: #0b1d39;
+        --ocean: #2a7ab5;
+        --muted: #526580;
+        --border: #d7e5f2;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: #eef4f9;
+        color: var(--nightfall);
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        font-size: 13px;
+        line-height: 1.5;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+
+      /* Screen-only top toolbar */
+      .toolbar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background: rgba(255, 255, 255, 0.92);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        border-bottom: 1px solid var(--border);
+        padding: 12px 20px;
+      }
+
+      .toolbar-inner {
+        max-width: 840px;
+        margin: 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .toolbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: 10px;
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        border: 1px solid transparent;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+
+      .btn-ghost {
+        background: transparent;
+        color: var(--nightfall);
+        border-color: var(--border);
+      }
+      .btn-ghost:hover {
+        background: var(--pale-sapphire);
+      }
+
+      .btn-primary {
+        background: var(--sapphire);
+        color: #ffffff;
+      }
+      .btn-primary:hover {
+        background: var(--ocean);
+      }
+
+      /* Paper sheet container */
+      .sheet {
+        max-width: 840px;
+        margin: 24px auto 48px;
+        background: #ffffff;
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 36px 40px;
+        box-shadow: 0 8px 28px rgba(11, 29, 57, 0.06);
+      }
+
+      /* Header */
+      .cover-banner {
+        width: 100%;
+        height: 180px;
+        object-fit: cover;
+        border-radius: 12px;
+        margin-bottom: 20px;
+        border: 1px solid var(--border);
+      }
+
+      .report-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 16px;
+        padding-bottom: 18px;
+        border-bottom: 2px solid var(--sapphire);
+        margin-bottom: 22px;
+      }
+
+      .brand-kicker {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--sapphire);
+        margin-bottom: 4px;
+      }
+
+      .report-title {
+        margin: 0;
+        font-size: 26px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        color: var(--nightfall);
+        line-height: 1.2;
+      }
+
+      .report-meta {
+        margin-top: 8px;
+        color: var(--nightfall);
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+
+      .report-duration {
+        color: var(--muted);
+        font-weight: 500;
+      }
+
+      .header-badges {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        background: var(--whisper);
+        color: var(--sapphire);
+        border: 1px solid var(--border);
+      }
+
+      .generated-at {
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      /* KPI grid */
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: 12px;
+        margin-bottom: 26px;
+      }
+
+      .kpi-card {
+        background: var(--pale-sapphire);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 14px;
+      }
+
+      .kpi-label {
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+
+      .kpi-value {
+        font-size: 16px;
+        font-weight: 800;
+        color: var(--nightfall);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .kpi-sub {
+        margin-top: 2px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      /* Sections */
+      .section {
+        margin-top: 26px;
+      }
+
+      .section-title {
+        margin: 0 0 12px;
+        font-size: 15px;
+        font-weight: 800;
+        color: var(--sapphire);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 6px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .section-count {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+
+      /* Itinerary */
+      .day-block {
+        margin-bottom: 16px;
+      }
+
+      .day-header {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--nightfall);
+        background: var(--whisper);
+        padding: 6px 12px;
+        border-radius: 8px;
+        margin-bottom: 8px;
+        break-after: avoid;
+      }
+
+      .event-row {
+        display: grid;
+        grid-template-columns: 64px 1fr;
+        gap: 12px;
+        padding: 8px 10px;
+        border-bottom: 1px solid #eef4f9;
+        break-inside: avoid;
+      }
+
+      .event-row:last-child {
+        border-bottom: none;
+      }
+
+      .event-time {
+        font-weight: 700;
+        color: var(--sapphire);
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+      }
+
+      .event-title {
+        font-weight: 700;
+        color: var(--nightfall);
+      }
+
+      .event-desc {
+        margin-top: 2px;
+        color: var(--muted);
+        font-size: 12px;
+        white-space: pre-line;
+      }
+
+      .event-link {
+        display: inline-block;
+        margin-top: 3px;
+        font-size: 11px;
+        color: var(--sapphire);
+        text-decoration: none;
+        word-break: break-all;
+      }
+
+      .event-photo {
+        display: block;
+        width: 100%;
+        max-width: 340px;
+        max-height: 200px;
+        object-fit: cover;
+        border-radius: 10px;
+        margin-top: 8px;
+        border: 1px solid var(--border);
+      }
+
+      /* Expense receipts grid */
+      .receipts-block {
+        margin-top: 18px;
+      }
+
+      .receipts-heading {
+        margin: 0 0 10px;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--nightfall);
+        break-after: avoid;
+      }
+
+      .receipts-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 12px;
+      }
+
+      .receipt-card {
+        background: var(--pale-sapphire);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 10px;
+        break-inside: avoid;
+      }
+
+      .receipt-img {
+        display: block;
+        width: 100%;
+        max-height: 220px;
+        object-fit: contain;
+        background: #ffffff;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+      }
+
+      .receipt-caption {
+        margin-top: 8px;
+        font-size: 11px;
+        color: var(--nightfall);
+      }
+
+      .receipt-caption-meta {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Tables */
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+
+      thead {
+        display: table-header-group;
+      }
+
+      th {
+        text-align: left;
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        background: var(--pale-sapphire);
+        padding: 8px 10px;
+        border-top: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+      }
+
+      td {
+        padding: 8px 10px;
+        border-bottom: 1px solid #eef4f9;
+        vertical-align: top;
+      }
+
+      tr {
+        break-inside: avoid;
+      }
+
+      .num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      .total-row td {
+        font-weight: 800;
+        background: var(--pale-sapphire);
+        border-top: 1.5px solid var(--border);
+        border-bottom: 1.5px solid var(--border);
+      }
+
+      .sub-note {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+
+      /* Status badges */
+      .status {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      .status-receive {
+        background: #e6f6ec;
+        color: #166534;
+      }
+      .status-pay {
+        background: #fef2f2;
+        color: #b91c1c;
+      }
+      .status-settled {
+        background: #f1f5f9;
+        color: #475569;
+      }
+
+      /* Resources */
+      .resource-item {
+        padding: 8px 10px;
+        border-bottom: 1px solid #eef4f9;
+        break-inside: avoid;
+      }
+
+      .resource-item:last-child {
+        border-bottom: none;
+      }
+
+      .empty-state {
+        color: var(--muted);
+        font-style: italic;
+        font-size: 12px;
+        padding: 6px 0;
+      }
+
+      .report-footer {
+        margin-top: 32px;
+        padding-top: 12px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      @media (max-width: 640px) {
+        .sheet {
+          margin: 12px;
+          padding: 20px 18px;
+        }
+        .kpi-grid {
+          grid-template-columns: repeat(2, 1fr);
+        }
+      }
+
+      @page {
+        size: auto;
+        margin: 14mm 14mm 16mm;
+      }
+
+      @media print {
+        body {
+          background: #ffffff;
+        }
+        .no-print {
+          display: none !important;
+        }
+        .sheet {
+          max-width: none;
+          margin: 0;
+          padding: 0;
+          border: none;
+          border-radius: 0;
+          box-shadow: none;
+        }
+        .cover-banner {
+          height: 150px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="toolbar no-print">
+      <div class="toolbar-inner">
+        <a href={`/trip/${trip.id}`} class="btn btn-ghost">← Back to Trip</a>
+        <div class="toolbar-actions">
+          <a href={csvExportUrl} class="btn btn-ghost">Download CSV</a>
+          <button type="button" id="print-report-btn" class="btn btn-primary">Save as PDF / Print</button>
+        </div>
+      </div>
+    </div>
+
+    <main class="sheet">
+      {includePhotos && trip.cover_image_key && (
+        <img
+          src={`/api/images/${trip.cover_image_key}`}
+          alt={trip.name}
+          class="cover-banner"
+        />
+      )}
+
+      <header class="report-header">
+        <div>
+          <div class="brand-kicker">Away · Trip Report</div>
+          <h1 class="report-title">{trip.name}</h1>
+          <div class="report-meta">
+            {formatDisplayDate(trip.start_date)} – {formatDisplayDate(trip.end_date)}
+            {totalDays && (
+              <span class="report-duration">
+                {' '}· {totalDays} {totalDays === 1 ? 'day' : 'days'}
+              </span>
+            )}
+          </div>
+        </div>
+        <div class="header-badges">
+          <span class="pill">Base: {baseCurrency}</span>
+          <span class="generated-at">Generated {generatedAt}</span>
+        </div>
+      </header>
+
+      <section class="kpi-grid">
+        {includeExpenses && (
+          <div class="kpi-card">
+            <div class="kpi-label">Total Expenses</div>
+            <div class="kpi-value">{formatCurrency(totalExpensesSum, baseCurrency)}</div>
+            <div class="kpi-sub">{(expenses || []).length} {(expenses || []).length === 1 ? 'item' : 'items'}</div>
+          </div>
+        )}
+        {includeExpenses && (
+          <div class="kpi-card">
+            <div class="kpi-label">Target Budget</div>
+            <div class="kpi-value">{hasBudget ? formatCurrency(targetBudget!, baseCurrency) : '—'}</div>
+            <div class="kpi-sub">
+              {hasBudget ? `${budgetPercent}% used` : 'Not set'}
+            </div>
+          </div>
+        )}
+        <div class="kpi-card">
+          <div class="kpi-label">Participants</div>
+          <div class="kpi-value">{memberNames.length}</div>
+          <div class="kpi-sub">{memberNames.length > 0 ? memberNames.join(', ') : 'None added'}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Itinerary & Links</div>
+          <div class="kpi-value">{(timelineItems || []).length} events</div>
+          <div class="kpi-sub">{(resources || []).length} {(resources || []).length === 1 ? 'resource' : 'resources'}</div>
+        </div>
+      </section>
+
+      <!-- SECTION 1: ITINERARY -->
+      <section class="section">
+        <h2 class="section-title">
+          <span>Itinerary &amp; Timeline</span>
+          <span class="section-count">{(timelineItems || []).length} events</span>
+        </h2>
+
+        {sortedDays.length === 0 ? (
+          <p class="empty-state">No itinerary events recorded for this trip.</p>
+        ) : (
+          sortedDays.map((dayNum) => {
+            const items = timelineByDay.get(dayNum) || [];
+            const dayDate = formatDateForDay(dayNum);
+            return (
+              <div class="day-block">
+                <div class="day-header">
+                  Day {dayNum}{dayDate ? ` · ${dayDate}` : ''}
+                </div>
+                {items.map((item: any) => (
+                  <div class="event-row">
+                    <div class="event-time">{item.time_mark || '—'}</div>
+                    <div>
+                      <div class="event-title">{item.title}</div>
+                      {item.description && <div class="event-desc">{item.description}</div>}
+                      {item.maps_url && (
+                        <a href={item.maps_url} target="_blank" rel="noopener" class="event-link">
+                          Map: {item.maps_url}
+                        </a>
+                      )}
+                      {includePhotos && item.image_key && (
+                        <img
+                          src={`/api/images/${item.image_key}`}
+                          alt={item.title || 'Event photo'}
+                          class="event-photo"
+                        />
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })
+        )}
+      </section>
+
+      <!-- SECTION 2: EXPENSES -->
+      {includeExpenses && (
+      <section class="section">
+        <h2 class="section-title">
+          <span>Expenses</span>
+          <span class="section-count">{(expenses || []).length} items</span>
+        </h2>
+
+        {(expenses || []).length === 0 ? (
+          <p class="empty-state">No expenses recorded for this trip.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Description</th>
+                <th>Paid By</th>
+                <th>Split Between</th>
+                <th class="num">Amount ({baseCurrency})</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(expenses || []).map((exp: any) => {
+                const expCurrency = (exp.currency || baseCurrency).toUpperCase();
+                const converted = exp.base_amount ?? exp.amount ?? 0;
+                const isForeign = expCurrency !== baseCurrency;
+                return (
+                  <tr>
+                    <td style="white-space: nowrap;">{formatDisplayDate(exp.expense_date)}</td>
+                    <td>
+                      <div style="font-weight: 600;">{exp.description}</div>
+                      {exp.timeline_item_title && (
+                        <div class="sub-note">Linked: {exp.timeline_item_title}</div>
+                      )}
+                    </td>
+                    <td>{exp.paid_by || 'Unassigned'}</td>
+                    <td>{formatSplitDesc(exp)}</td>
+                    <td class="num">
+                      <div style="font-weight: 700;">{formatCurrency(converted, baseCurrency)}</div>
+                      {isForeign && (
+                        <div class="sub-note">
+                          {formatCurrency(exp.amount || 0, expCurrency)} ({expCurrency})
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              <tr class="total-row">
+                <td colspan="4">Total Expenses</td>
+                <td class="num">{formatCurrency(totalExpensesSum, baseCurrency)}</td>
+              </tr>
+            </tbody>
+          </table>
+        )}
+
+        {includePhotos && expensesWithReceipts.length > 0 && (
+          <div class="receipts-block">
+            <h3 class="receipts-heading">Receipt Photos ({expensesWithReceipts.length})</h3>
+            <div class="receipts-grid">
+              {expensesWithReceipts.map((exp: any) => {
+                const expCurrency = (exp.currency || baseCurrency).toUpperCase();
+                return (
+                  <div class="receipt-card">
+                    <img
+                      src={`/api/images/${exp.image_key}`}
+                      alt={`Receipt: ${exp.description || 'Expense'}`}
+                      class="receipt-img"
+                    />
+                    <div class="receipt-caption">
+                      <div style="font-weight: 700;">{exp.description}</div>
+                      <div class="receipt-caption-meta">
+                        {formatDisplayDate(exp.expense_date)} · {formatCurrency(exp.amount || 0, expCurrency)}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
+      )}
+
+      <!-- SECTION 3: BILL SPLITTING & SETTLEMENT -->
+      {includeExpenses && memberNames.length > 0 && (
+        <section class="section">
+          <h2 class="section-title">
+            <span>Bill Splitting &amp; Settlement Plan</span>
+            <span class="section-count">{memberNames.length} participants</span>
+          </h2>
+
+          <table>
+            <thead>
+              <tr>
+                <th>Participant</th>
+                <th class="num">Paid</th>
+                <th class="num">Share Owed</th>
+                <th class="num">Net Balance</th>
+                <th class="num">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {settlementSummary.balances.map((b) => (
+                <tr>
+                  <td style="font-weight: 600;">{b.name}</td>
+                  <td class="num">{formatCurrency(b.paid, baseCurrency)}</td>
+                  <td class="num">{formatCurrency(b.share, baseCurrency)}</td>
+                  <td class="num" style="font-weight: 700;">
+                    {b.net > 0 ? '+' : ''}
+                    {formatCurrency(b.net, baseCurrency)}
+                  </td>
+                  <td class="num">
+                    {b.net > 0 ? (
+                      <span class="status status-receive">To receive</span>
+                    ) : b.net < 0 ? (
+                      <span class="status status-pay">To pay</span>
+                    ) : (
+                      <span class="status status-settled">Settled</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          {settlementSummary.unattributedCount > 0 && (
+            <p class="sub-note" style="margin-top: 8px;">
+              Note: {settlementSummary.unattributedCount} expense(s) totaling{' '}
+              {formatCurrency(settlementSummary.unattributedTotal, baseCurrency)} had no payer assigned.
+            </p>
+          )}
+        </section>
+      )}
+
+      <!-- SECTION 4: RESOURCES -->
+      {(resources || []).length > 0 && (
+        <section class="section">
+          <h2 class="section-title">
+            <span>Resources Hub</span>
+            <span class="section-count">{(resources || []).length} items</span>
+          </h2>
+          {(resources || []).map((res: any) => (
+            <div class="resource-item">
+              <div style="font-weight: 700;">
+                {res.title}
+                {res.type && <span class="pill" style="margin-left: 6px;">{res.type}</span>}
+              </div>
+              {res.url && (
+                <a href={res.url} target="_blank" rel="noopener" class="event-link">
+                  {res.url}
+                </a>
+              )}
+              {res.notes && <div class="event-desc">{res.notes}</div>}
+            </div>
+          ))}
+        </section>
+      )}
+
+      <footer class="report-footer">
+        <span>Away · Travel Planner</span>
+        <span>{trip.name}</span>
+      </footer>
+    </main>
+
+    <script define:vars={{ autoPrint }}>
+      const printBtn = document.getElementById('print-report-btn');
+      printBtn?.addEventListener('click', () => window.print());
+
+      if (autoPrint) {
+        window.addEventListener('load', () => {
+          setTimeout(() => window.print(), 250);
+        });
+      }
+    </script>
+  </body>
+</html>
