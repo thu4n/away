@@ -29,7 +29,7 @@ export const GET: APIRoute = async ({ request, url }) => {
     const baseCurrency = trip.base_currency || 'VND';
 
     const { results: members } = await db.prepare(
-      'SELECT * FROM trip_members WHERE trip_id = ? ORDER BY created_at ASC, id ASC'
+      'SELECT * FROM trip_members WHERE trip_id = ? ORDER BY id ASC'
     ).bind(id).all();
     const memberNames = (members || []).map((m: any) => m.name);
 
@@ -49,7 +49,7 @@ export const GET: APIRoute = async ({ request, url }) => {
       'SELECT * FROM trip_resources WHERE trip_id = ? ORDER BY created_at ASC, id ASC'
     ).bind(id).all();
 
-    const settlementSummary = calculateSettlement(expenses || [], memberNames, baseCurrency);
+    const settlementSummary = calculateSettlement(memberNames, expenses || [], baseCurrency);
 
     const requestUrl = new URL(request.url);
     const origin = requestUrl.origin;
@@ -200,14 +200,19 @@ export const GET: APIRoute = async ({ request, url }) => {
     // Include UTF-8 BOM prefix for Excel compatibility
     const csvContent = '\uFEFF' + lines.join('\r\n');
 
-    const safeName = (trip.name || 'trip').replace(/[^a-zA-Z0-9_\-]/g, '_');
+    const safeName = (trip.name || 'trip')
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '') || 'trip';
     const filename = `${safeName}_export.csv`;
 
     return new Response(csvContent, {
       status: 200,
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+        'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
       }
     });
   } catch (err: any) {
